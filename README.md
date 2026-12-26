@@ -16,11 +16,14 @@ The project's folder must be in a git repository. Worktrees are beside it, never
 remove the worktree. A sheet names first:
 
 - files that are not committed, and files git ignores, such as `.env`: they are deleted;
+- files git was told to pass over (`git update-index --skip-worktree` or `--assume-unchanged`), changed or not: they are
+  deleted;
 - commits that no branch has: they are lost;
 - commits that are not pushed: they stay, but only on this machine;
 - how many other sessions work in the folder.
 
-Nothing is removed before you confirm. The branch and its commits always stay. The session stays too, but it can't work
+Nothing is removed before you confirm. Deleted files don't go to the Trash and can't be brought back, so stop programs
+that run in the folder first. The branch and its commits always stay. The session stays too, but it can't work
 in that folder any more.
 
 ## When it refuses
@@ -28,7 +31,12 @@ in that folder any more.
 - To remove, when a listed file, a commit or a session came or went after the sheet opened. Look again.
 - To remove while an agent works in the folder.
 - To remove a folder that is no worktree made here: the repository itself, or a worktree you made elsewhere.
-- To remove a worktree with submodules: their own commits would go with it. Use git yourself.
+- To remove a worktree while git is in the middle of a rebase, merge, cherry-pick, revert, am or bisect there. A stopped
+  rebase, for one, can hold edits (its autostash) that no list shows.
+- To remove a worktree that holds another repository: a submodule, also one not checked out now, or a clone in any of its
+  folders, ignored ones too. Its commits would go with it. Any file named `HEAD` in a subfolder counts as one.
+- To remove what git itself won't: a locked worktree. The plugin uses `--force` only when git's one objection is the
+  files the sheet named.
 - To make a branch or a folder that exists. When making fails halfway, it takes back what it made.
 
 Only people with Use on the machine can do any of this. Agents can't.

@@ -209,13 +209,108 @@ it("refuses a removal while an agent works there", async () => {
 	assert.ok(existsSync(join(tree, "a.txt")));
 });
 
-it("refuses to remove a worktree with a submodule, whose own commits would go", async () => {
+/** Neither looks at nor removes `tree`, for `why`. */
+async function refuses(session: SessionId, tree: string, why: RegExp) {
+	await assert.rejects(look(session, tree), why);
+	await assert.rejects(remove(session, tree, ""), why);
+	assert.ok(existsSync(join(tree, "a.txt")));
+}
+
+it("names files whose edits git was told to hide", async () => {
+	const { session } = await make("hidden");
+	const tree = worktree("hidden");
+	writeFileSync(join(tree, "b.txt"), "one\n");
+	writeFileSync(join(tree, "c.txt"), "one\n");
+	git(tree, "add", ".");
+	git(tree, "commit", "-m", "more");
+	const { seen } = await look(session, tree);
+	git(tree, "update-index", "--skip-worktree", "a.txt", "c.txt");
+	git(tree, "update-index", "--assume-unchanged", "b.txt");
+	writeFileSync(join(tree, "a.txt"), "hours of work\n");
+	writeFileSync(join(tree, "b.txt"), "hours of work\n");
+	rmSync(join(tree, "c.txt")); // As in a sparse checkout: nothing there to lose.
+	await assert.rejects(remove(session, tree, seen), /changed/);
+	assert.deepEqual((await look(session, tree)).hidden, { count: 2, names: ["a.txt", "b.txt"] });
+});
+
+it("refuses a worktree with a submodule, also one that is only in the worktree's git folder", async () => {
 	const { session } = await make("sub");
 	const tree = worktree("sub");
 	git(tree, "-c", "protocol.file.allow=always", "submodule", "add", join(dir, "remote.git"), "lib");
-	const { seen } = await look(session, tree);
-	await assert.rejects(remove(session, tree, seen), /hasSubmodules/);
-	assert.ok(existsSync(join(tree, "lib", "a.txt")));
+	await refuses(session, tree, /holdsRepository/);
+	git(tree, "commit", "-m", "lib");
+	const own = ["-c", "user.name=T", "-c", "user.email=t@example.com"];
+	git(join(tree, "lib"), ...own, "commit", "--allow-empty", "-m", "only here");
+	git(tree, "submodule", "deinit", "-f", "lib");
+	git(tree, "checkout", "--detach", "main");
+	writeFileSync(join(tree, "new.txt"), "new\n");
+	await refuses(session, tree, /holdsRepository/);
+	assert.ok(existsSync(git(tree, "rev-parse", "--path-format=absolute", "--git-path", "modules/lib")));
+});
+
+it("refuses a worktree with a repository somewhere inside, also in an ignored folder or a bare one", async () => {
+	for (const [branch, folder, ...bare] of [
+		["nested", "deep/nested"],
+		["ignored", "build/nested"],
+		["bare", "build/bare", "--bare"],
+	] as const) {
+		const { session } = await make(branch);
+		git(worktree(branch), "init", ...bare, folder);
+		await refuses(session, worktree(branch), /holdsRepository/);
+	}
+});
+
+it("refuses while a rebase, merge, cherry-pick, revert, am or bisect is under way", async () => {
+	const { session } = await make("busy-git");
+	const tree = worktree("busy-git");
+	const commit = (text: string) => {
+		writeFileSync(join(tree, "a.txt"), text);
+		git(tree, "commit", "-am", text);
+	};
+	git(tree, "checkout", "-b", "side");
+	commit("theirs");
+	git(tree, "format-patch", "-1", "-o", join(dir, "patches"));
+	git(tree, "checkout", "busy-git");
+	commit("mine");
+	commit("mine again");
+	const patch = join(dir, "patches", "0001-theirs.patch");
+	const stops = async (start: readonly string[], end: readonly string[]) => {
+		assert.throws(() => git(tree, ...start), "it stops at a conflict");
+		await refuses(session, tree, /underWay/);
+		git(tree, ...end);
+	};
+	await stops(["merge", "side"], ["merge", "--abort"]);
+	await stops(["cherry-pick", "side"], ["cherry-pick", "--abort"]);
+	await stops(["revert", "HEAD~1"], ["revert", "--abort"]);
+	await stops(["am", patch], ["am", "--abort"]);
+	git(tree, "bisect", "start");
+	await refuses(session, tree, /underWay/);
+	git(tree, "bisect", "reset");
+	await look(session, tree); // Nothing is under way: it may go.
+	writeFileSync(join(tree, ".gitignore"), "hours of work\n");
+	await stops(["rebase", "--autostash", "side"], ["rebase", "--abort"]);
+	assert.equal(readFileSync(join(tree, ".gitignore"), "utf8"), "hours of work\n");
+});
+
+it("names a commit that only a ref of the worktree itself has", async () => {
+	const { session } = await make("refs");
+	const tree = worktree("refs");
+	const only = git(tree, "commit-tree", "-m", "only a ref", "HEAD^{tree}");
+	git(tree, "update-ref", "refs/worktree/kept", only);
+	const { loose } = await look(session, tree);
+	assert.deepEqual(
+		loose.names.map((name) => name.replace(/^\w+ /, "")),
+		["only a ref"],
+	);
+});
+
+it("lets git refuse what it objects to beside the named files", async () => {
+	const { session } = await make("locked");
+	const tree = worktree("locked");
+	writeFileSync(join(tree, "new.txt"), "new\n");
+	git(tree, "worktree", "lock", tree);
+	await assert.rejects(remove(session, tree, (await look(session, tree)).seen), /gitFailed/);
+	assert.ok(existsSync(join(tree, "new.txt")));
 });
 
 it("serves people with Use on the machine only", async () => {

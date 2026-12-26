@@ -1,25 +1,7 @@
-// Pi Roam's register for component tests, on a machine where Pi Roam is linked into node_modules: its bundler looks for
-// @testing-library/dom beside its own real folder, so it gets this package's as a last place to look. It also knows only
-// where older versions of Playwright put a Mac's Chromium.
+// Pi Roam's register for tests, which knows only where older versions of Playwright put a Mac's Chromium.
 import { existsSync, globSync } from "node:fs";
-import { registerHooks } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
-
-registerHooks({
-	resolve: (name, context, next) => {
-		const found = next(name, context);
-		if (name !== "esbuild" || !/\/in-page\/bundle\.[jt]s$/.test(context.parentURL ?? "")) return found;
-		return { url: `esbuild-here:${found.url}`, format: "module", shortCircuit: true };
-	},
-	load: (url, context, next) => {
-		if (!url.startsWith("esbuild-here:")) return next(url, context);
-		const source = `import esbuild from ${JSON.stringify(url.slice("esbuild-here:".length))};
-export const build = (options) =>
-	esbuild.build({ ...options, nodePaths: [${JSON.stringify(join(import.meta.dirname, "../node_modules"))}] });`;
-		return { format: "module", source, shortCircuit: true };
-	},
-});
 
 const APP = "Google Chrome for Testing";
 const installed = ["Google Chrome", "Chromium"].some((name) => existsSync(`/Applications/${name}.app`));

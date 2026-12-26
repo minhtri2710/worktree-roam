@@ -2,12 +2,11 @@ import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import { CallSplitIcon, pageHold, workspaceView } from "@earendil-works/pi-roam/v1/web";
 import { CodingRailActions } from "@earendil-works/pi-roam/v1/web/coding";
-import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
 import { NewWorktree } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { NewWorktreeView } from "./new-worktree.tsx";
 import { worktreePlugin } from "./plugin.ts";
-import { TitleBarWorktree, Worktree } from "./worktree.tsx";
+import { TitleBarWorktree } from "./worktree.tsx";
 
 export default defineFacet((_host, self) => {
 	self.contribute(Translations, messages.translations);
@@ -28,7 +27,6 @@ export default defineFacet((_host, self) => {
 				links.open({ kind: "workspace", workspace: row.workspace }, { kind: "view", view: NewWorktree }),
 		},
 	]);
-	// The coding app draws no header items for the session it shows itself, so there it is an item of the title bar.
+	// In the title bar: the coding app draws no header items for the session it shows.
 	pageHold(self, TitleBarWorktree);
-	self.contribute(SessionParts, [{ slot: "header", part: worktreePlugin.id("worktree"), component: Worktree }]);
 });

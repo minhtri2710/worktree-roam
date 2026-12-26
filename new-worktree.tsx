@@ -46,6 +46,8 @@ function NewWorktreeForm({ workspace, location }: { readonly workspace: Workspac
 	const action = useAction(held);
 	const [branch, setBranch] = useState("");
 	const [from, setFrom] = useState<string>();
+	// The last refusal is about what was sent, not about what is typed since.
+	const [edited, setEdited] = useState(false);
 	if (hold.kind === "unavailable") return <Text>{t("noUse")}</Text>;
 	if (hold.kind === "failed") return <ErrorLine text={hold.error} />;
 	if (held === undefined || checkout.kind === "loading") return null;
@@ -53,6 +55,7 @@ function NewWorktreeForm({ workspace, location }: { readonly workspace: Workspac
 	if (checkout.value === null) return <Text>{t("noRepository")}</Text>;
 	const base = from ?? checkout.value.branch ?? "HEAD";
 	const make = async () => {
+		setEdited(false);
 		const args = { folder: location.folder, branch: branch.trim(), from: base.trim() };
 		const made = await action.run((ctx) => held.plain.make(args, ctx));
 		if (made.kind === "done") links.open({ kind: "workspace", workspace: made.value.session });
@@ -67,7 +70,10 @@ function NewWorktreeForm({ workspace, location }: { readonly workspace: Workspac
 						autoCapitalize="none"
 						autoComplete="off"
 						autoFocus
-						onChange={(event) => setBranch(event.currentTarget.value)}
+						onChange={(event) => {
+							setBranch(event.currentTarget.value);
+							setEdited(true);
+						}}
 						readOnly={action.pending}
 						spellCheck={false}
 						value={branch}
@@ -78,14 +84,17 @@ function NewWorktreeForm({ workspace, location }: { readonly workspace: Workspac
 					<Input
 						autoCapitalize="none"
 						autoComplete="off"
-						onChange={(event) => setFrom(event.currentTarget.value)}
+						onChange={(event) => {
+							setFrom(event.currentTarget.value);
+							setEdited(true);
+						}}
 						readOnly={action.pending}
 						spellCheck={false}
 						value={base}
 					/>
 					<Field.Description>{t("fromHint")}</Field.Description>
 				</Field.Root>
-				<ErrorLine text={action.error} />
+				<ErrorLine text={edited ? undefined : action.error} />
 				<Stack align="end">
 					<Button disabled={branch.trim() === "" || base.trim() === ""} pending={action.pending} type="submit">
 						{t("create")}

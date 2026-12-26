@@ -12,6 +12,7 @@ import { git, makeProject, makeRepository } from "./setup.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const SHEET = "[data-worktree-remove]";
+const REFUSED = "[data-worktree-refused]";
 
 for (const [name, viewport] of [
 	["desktop", DESKTOP],
@@ -55,6 +56,7 @@ for (const [name, viewport] of [
 			assert.match(await browser.text("[data-worktree-new] [data-error-line]"), /The branch main exists already/);
 			await browser.evaluate("document.querySelector('[data-worktree-new] input[name=\"branch\"]').select()");
 			await browser.call("Input.insertText", { text: "fix/login" });
+			await browser.wait('document.querySelector("[data-worktree-new] [data-error-line]") === null');
 			await fits();
 			await shot("2-form");
 			await press("[data-worktree-new]", "Create session");
@@ -70,7 +72,14 @@ for (const [name, viewport] of [
 			await browser.click("[data-worktree]");
 			await browser.settled(SHEET);
 			const text = await browser.text(SHEET);
-			for (const part of ["notes.txt", ".env", "try the login", "The branch fix/login and its commits stay."])
+			for (const part of [
+				"notes.txt",
+				".env",
+				"try the login",
+				"The branch fix/login and its commits stay.",
+				"can't be brought back: they don't go to the Trash",
+				"Stop programs that run in the folder first",
+			])
 				assert.ok(text.includes(part), `the sheet names ${part}: ${text}`);
 			assert.ok(
 				await browser.evaluate(
@@ -83,13 +92,20 @@ for (const [name, viewport] of [
 			await browser.wait(`document.querySelector("${SHEET}") === null`);
 			assert.ok(existsSync(join(tree, ".env")), "nothing is removed without the confirmation");
 
+			git(tree, "bisect", "start");
 			await browser.click("[data-worktree]");
+			await browser.settled(REFUSED);
+			assert.match(await browser.text(REFUSED), /in the middle of a rebase/);
+			await fits();
+			await shot("5-refused");
+			git(tree, "bisect", "reset");
+			await press(REFUSED, "Look again");
 			await browser.settled(SHEET);
 			writeFileSync(join(tree, "late.txt"), "l\n");
 			await press(SHEET, "Remove worktree");
 			await browser.wait(`document.querySelector("${SHEET}")?.textContent.includes("Something changed there")`);
 			assert.ok(existsSync(tree));
-			await shot("5-changed");
+			await shot("6-changed");
 			await press(SHEET, "Cancel");
 			await browser.wait(`document.querySelector("${SHEET}") === null`);
 
@@ -98,7 +114,7 @@ for (const [name, viewport] of [
 			assert.match(await browser.text(SHEET), /late\.txt/);
 			await press(SHEET, "Remove worktree");
 			await browser.wait('document.querySelector("[data-worktree]") === null');
-			await shot("6-removed");
+			await shot("7-removed");
 			assert.equal(existsSync(tree), false);
 			assert.match(git(repo, "log", "-1", "--format=%s", "fix/login"), /try the login/);
 		} finally {

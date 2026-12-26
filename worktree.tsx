@@ -1,5 +1,4 @@
-// A session's worktree: its branch in the title bar or a placed session's header; a press asks for its removal, naming
-// first what is in it.
+// A session's worktree: its branch in the title bar; a press asks for its removal, naming first what is in it.
 import { Button } from "@earendil-works/elanor-react";
 import type { SessionId, Static, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import type { Location } from "@earendil-works/pi-roam/v1/harness";
@@ -7,7 +6,6 @@ import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	CallSplitIcon,
 	ConfirmSheet,
-	ErrorLine,
 	useAction,
 	useHeld,
 	useMessages,
@@ -57,27 +55,19 @@ export function TitleBarWorktree() {
 	const place = page.kind === "app" || page.kind === "target" ? page.path.at(-1) : undefined;
 	if (place?.kind !== SessionWorkspace.name) return null;
 	const session = place.workspace as SessionId;
-	return <Worktree bar key={session} session={session} />;
+	return <Worktree key={session} session={session} />;
 }
 
 /** Session `session`'s worktree; nothing where it works elsewhere, or for one who may not use the machine. */
-export function Worktree({ session, bar }: { readonly session: SessionId; readonly bar?: boolean }) {
+function Worktree({ session }: { readonly session: SessionId }) {
 	const where = useConversationLocation(session, undefined);
 	const location = where.kind === "ready" ? where.chosen : null;
 	return location === null ? null : (
-		<WorktreeAt bar={bar} key={`${location.machine} ${location.folder}`} location={location} session={session} />
+		<WorktreeAt key={`${location.machine} ${location.folder}`} location={location} session={session} />
 	);
 }
 
-function WorktreeAt({
-	session,
-	location,
-	bar,
-}: {
-	readonly session: SessionId;
-	readonly location: Location;
-	readonly bar: boolean | undefined;
-}) {
+function WorktreeAt({ session, location }: { readonly session: SessionId; readonly location: Location }) {
 	const { t } = useMessages(messages);
 	const hold = useHeld(Worktrees, { workspace: session, machine: location.machine }, []);
 	const held = hold.kind === "ready" ? hold.held : undefined;
@@ -88,33 +78,42 @@ function WorktreeAt({
 	const checkout = useCheckout(session, location, turn);
 	const action = useAction(held);
 	const [contents, setContents] = useState<Contents>();
+	const [refused, setRefused] = useState<string>();
 	if (held === undefined || removed || checkout.kind !== "ready" || checkout.value?.ours !== true) return null;
 	const { folder } = location;
 	const branch = checkout.value.branch ?? t("detached");
 	const look = async () => {
 		const looked = await action.run((ctx) => held.plain.look({ folder }, ctx));
 		if (looked.kind === "done") setContents(looked.value);
+		if (looked.kind === "failed") setRefused(looked.error);
 	};
-	const button = (
-		<>
-			<Button
-				aria-haspopup="dialog"
-				aria-label={t("openRemove", branch)}
-				className={styles.branch}
-				data-worktree=""
-				hierarchy="tertiary"
-				iconStart={<CallSplitIcon />}
-				onClick={() => void look()}
-				pending={action.pending}
-			>
-				<span className={styles.name}>{branch}</span>
-			</Button>
-			{action.error === undefined ? null : <ErrorLine text={action.error} />}
-		</>
-	);
 	return (
 		<>
-			{bar === true ? <TitleBarItem>{button}</TitleBarItem> : button}
+			<TitleBarItem>
+				<Button
+					aria-haspopup="dialog"
+					aria-label={t("openRemove", branch)}
+					className={styles.branch}
+					data-worktree=""
+					hierarchy="tertiary"
+					iconStart={<CallSplitIcon />}
+					onClick={() => void look()}
+					pending={action.pending}
+				>
+					<span className={styles.name}>{branch}</span>
+				</Button>
+			</TitleBarItem>
+			{refused === undefined ? null : (
+				<ConfirmSheet
+					act={t("lookAgain")}
+					danger={false}
+					data={{ "data-worktree-refused": "" }}
+					onClose={() => setRefused(undefined)}
+					onConfirm={async (ctx) => setContents(await held.plain.look({ folder }, ctx))}
+					text={<span className={styles.path}>{refused}</span>}
+					title={t("refusedTitle")}
+				/>
+			)}
 			{contents === undefined ? null : (
 				<ConfirmSheet
 					act={t("remove")}
@@ -130,6 +129,7 @@ function WorktreeAt({
 					<div className={styles.contents}>
 						<Names title={t("uncommitted", contents.uncommitted.count)} {...contents.uncommitted} />
 						<Names title={t("ignored", contents.ignored.count)} {...contents.ignored} />
+						<Names title={t("hidden", contents.hidden.count)} {...contents.hidden} />
 						<Names title={t("loose", contents.loose.count)} {...contents.loose} />
 						<Names title={t("unpushed", contents.unpushed.count)} {...contents.unpushed} />
 						{contents.branch === null ? null : <p>{t("branchStays", contents.branch)}</p>}

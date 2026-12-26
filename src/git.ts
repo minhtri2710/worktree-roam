@@ -9,6 +9,11 @@ import { messages } from "../messages.ts";
 const TIMEOUT_S = 600;
 /** The branches' log entries one command takes as arguments. */
 const LOG_MAX = 10_000;
+/** What git keeps in a worktree's own git folder while an operation is under way; some hold work, as an autostash. */
+const UNDER_WAY = [
+	...["rebase-merge", "rebase-apply", "MERGE_HEAD", "MERGE_AUTOSTASH"],
+	...["CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "BISECT_LOG"],
+];
 
 export const refusal = (message: MessageData) => invalid("args", `worktree: ${message.key}`, { message });
 
@@ -147,9 +152,62 @@ export class Checkout {
 		}
 	}
 
+	async #has(path: string): Promise<boolean> {
+		const found = await this.#env.exists(path, this.#context);
+		if (!found.ok) throw refusal(messages.message("gitFailed", found.error.message));
+		return found.value;
+	}
+
+	/** Refuses where a removal would delete work that `contents` can't name. */
+	async #check(): Promise<void> {
+		if (!this.ours) throw refusal(messages.message("notOurs"));
+		const own = (await this.#git(this.top, "rev-parse", "--absolute-git-dir")).replace(/\n$/, "");
+		for (const name of UNDER_WAY) if (await this.#has(`${own}/${name}`)) throw refusal(messages.message("underWay"));
+		// Submodules' repositories, also of those not checked out now.
+		if (await this.#has(`${own}/modules`)) throw refusal(messages.message("holdsRepository", `${own}/modules`));
+		// Every repository has a file HEAD, a bare one no `.git`.
+		const inside = await exec(
+			this.#env,
+			this.top,
+			[
+				"find",
+				this.top,
+				"-mindepth",
+				"2",
+				"(",
+				"-name",
+				".git",
+				"-prune",
+				"-o",
+				"-name",
+				"HEAD",
+				"-type",
+				"f",
+				")",
+				"-print",
+			],
+			this.#context,
+		);
+		if (!inside.ok) throw refusal(messages.message("gitFailed", inside.stderr));
+		const [first] = lines(inside.stdout);
+		if (first !== undefined)
+			throw refusal(messages.message("holdsRepository", first.slice(0, first.lastIndexOf("/"))));
+	}
+
+	/** Files here that `git status` was told to pass over: `--skip-worktree`, `--assume-unchanged`. */
+	async #hidden(): Promise<Named> {
+		const flagged = (await this.#git(this.top, "ls-files", "-v", "-z"))
+			.split("\0")
+			.filter((entry) => /^[a-zS] /.test(entry))
+			.map((entry) => entry.slice(2));
+		// A sparse checkout flags every file it leaves out.
+		const here = await Promise.all(flagged.map((name) => this.#has(`${this.top}/${name}`)));
+		return named(flagged.filter((_name, index) => here[index]));
+	}
+
 	/** What a removal would delete here, or leave on this machine alone. */
 	async contents(others: readonly string[]): Promise<Contents> {
-		if (!this.ours) throw refusal(messages.message("notOurs"));
+		await this.#check();
 		// Each option also undoes a setting of the person's that would hide files.
 		const status = await this.#git(
 			this.top,
@@ -161,6 +219,7 @@ export class Checkout {
 			named(entries.filter((entry) => entry.startsWith("!!") === ignored).map((entry) => entry.slice(3)));
 		const head = (await this.#git(this.top, "rev-parse", "HEAD")).trim();
 		const branch = await this.branch();
+		const hidden = await this.#hidden();
 		const loose = await this.#loose(head);
 		const unpushed = ["HEAD", "--not", "--remotes"];
 		return {
@@ -168,6 +227,7 @@ export class Checkout {
 			branch,
 			uncommitted: files(false),
 			ignored: files(true),
+			hidden,
 			unpushed: {
 				count: Number(await this.#git(this.top, "rev-list", "--count", ...unpushed)),
 				names: lines(await this.#git(this.top, "log", "--format=%h %s", `--max-count=${NAMED_MAX}`, ...unpushed)),
@@ -175,28 +235,39 @@ export class Checkout {
 			loose,
 			others: others.length,
 			seen: createHash("sha256")
-				.update(JSON.stringify([head, branch, status, loose, others]))
+				.update(JSON.stringify([head, branch, status, hidden, loose, others]))
 				.digest("hex"),
 		};
 	}
 
-	/** The commits only this worktree's own log has, which goes with it. */
+	/** The commits only this worktree's own log and refs have, which go with it. */
 	async #loose(head: string): Promise<Named> {
 		const visited = lines(await this.#git(this.top, "reflog", "show", "--format=%H", "HEAD"));
-		// Read in the main checkout: refs of the worktree alone, such as a bisect's, go with it too.
+		const own = lines(
+			await this.#git(
+				this.top,
+				"for-each-ref",
+				"--format=%(objectname)",
+				"refs/worktree",
+				"refs/bisect",
+				"refs/rewritten",
+			),
+		);
+		// Read in the main checkout, which doesn't know this worktree's own refs.
 		const tips = lines(await this.#git(this.#main, "log", "-g", "--branches", "--format=%H"));
 		const kept = ["--not", "--glob=refs/*", ...new Set(tips.slice(0, LOG_MAX))];
 		return named(
-			lines(await this.#git(this.#main, "log", "--format=%h %s", ...new Set([head, ...visited]), ...kept)),
+			lines(await this.#git(this.#main, "log", "--format=%h %s", ...new Set([head, ...visited, ...own]), ...kept)),
 		);
 	}
 
 	/** Removes this worktree, which holds what `contents` says; its branch stays. */
 	async remove({ uncommitted }: Contents): Promise<void> {
-		// Git refuses a worktree with submodules only without --force, and with it deletes their repositories.
-		if (/^160000 /m.test(await this.#git(this.top, "ls-files", "--stage")))
-			throw refusal(messages.message("hasSubmodules"));
-		const force = uncommitted.count > 0 ? ["--force"] : [];
-		await this.#git(this.#main, "worktree", "remove", ...force, this.top);
+		const plain = await this.#run(this.#main, ["worktree", "remove", this.top]);
+		if (plain.ok) return;
+		// `--force` turns off all of git's checks: only where its one objection is the files the person saw.
+		if (uncommitted.count === 0 || !plain.stderr.includes("contains modified or untracked files"))
+			throw refusal(messages.message("gitFailed", plain.stderr));
+		await this.#git(this.#main, "worktree", "remove", "--force", this.top);
 	}
 }

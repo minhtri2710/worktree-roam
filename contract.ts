@@ -40,6 +40,8 @@ export const Contents = obj({
 	branch: union([str(), nul()]),
 	uncommitted: Named,
 	ignored: Named,
+	/** Files git was told to pass over (`--skip-worktree`, `--assume-unchanged`): it doesn't say whether they changed. */
+	hidden: Named,
 	/** Commits of its HEAD that are on no remote. */
 	unpushed: Named,
 	/** Commits made here that no branch has or had: only the worktree's own log knows them. */

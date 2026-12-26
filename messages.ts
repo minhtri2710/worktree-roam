@@ -15,11 +15,13 @@ export const messages = worktreePlugin.messages({
 		detached: "No branch",
 		openRemove: (branch: string) => `Worktree on ${branch}`,
 		removeTitle: "Remove this worktree?",
-		removeText: (path: string) => `This deletes the folder ${path}. This session can't work there afterwards.`,
+		removeText: (path: string) =>
+			`This deletes the folder ${path}. Its files can't be brought back: they don't go to the Trash. Stop programs that run in the folder first. This session can't work there afterwards.`,
 		branchStays: (branch: string) => `The branch ${branch} and its commits stay.`,
 		remove: "Remove worktree",
 		uncommitted: (count: number) => `Not committed, will be deleted: ${count}`,
 		ignored: (count: number) => `Ignored by git, will be deleted: ${count}`,
+		hidden: (count: number) => `Hidden from git's list of changes, may hold edits, will be deleted: ${count}`,
 		loose: (count: number) => `Commits on no branch, will be lost: ${count}`,
 		unpushed: (count: number) => `Commits not pushed, only on this machine: ${count}`,
 		others: (count: number) =>
@@ -35,6 +37,11 @@ export const messages = worktreePlugin.messages({
 		notOurs: "This folder is no worktree made here.",
 		changed: "Something changed there since you looked. Close this and look again.",
 		working: "An agent works in this folder. Stop it first.",
-		hasSubmodules: "This worktree has submodules, whose commits would be lost. Remove it with git yourself.",
+		refusedTitle: "This worktree can't be removed now",
+		lookAgain: "Look again",
+		underWay:
+			"Git is in the middle of a rebase, merge, cherry-pick, revert, am or bisect there. Finish or abort it first.",
+		holdsRepository: (path: string) =>
+			`There is another git repository in ${path}. Its commits would be deleted too. Move it away, or remove the worktree with git yourself.`,
 	},
 });

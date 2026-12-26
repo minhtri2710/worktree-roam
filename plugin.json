@@ -5,5 +5,5 @@
 	"title": "Worktrees",
 	"description": "A new session in a git worktree of its own, beside the project's folder, and a removal that names first what it would delete.",
 	"icon": "call_split",
-	"requires": ["pi.sessions", "pi.environments", "pi.files", "pi.coding", "pi.chrome", "pi.transcript"]
+	"requires": ["pi.sessions", "pi.environments", "pi.files", "pi.coding", "pi.chrome"]
 }
