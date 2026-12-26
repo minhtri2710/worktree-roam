@@ -1,6 +1,6 @@
 // Each rule of the worktrees, on a real server and real git repositories.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, afterEach, before, beforeEach, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,7 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
+import { NodeExecutionEnv } from "@earendil-works/pi-roam/v1/server";
 import { SessionControl } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	callAnswer,
@@ -26,6 +27,7 @@ import {
 	testServer,
 } from "@earendil-works/pi-roam/v1/testing";
 import { type Contents, Worktrees } from "../contract.ts";
+import { Checkout } from "../src/git.ts";
 import { git, makeProject, makeRepository, makeSession, thisDevice } from "./setup.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -256,8 +258,27 @@ it("refuses a worktree with a repository somewhere inside, also in an ignored fo
 	] as const) {
 		const { session } = await make(branch);
 		git(worktree(branch), "init", ...bare, folder);
+		if (bare.length > 0) {
+			// Old repositories have a link there.
+			renameSync(join(worktree(branch), folder, "HEAD"), join(worktree(branch), folder, "head-file"));
+			symlinkSync("head-file", join(worktree(branch), folder, "HEAD"));
+		}
 		await refuses(session, worktree(branch), /holdsRepository/);
 	}
+});
+
+it("takes a plain file named HEAD for what it is", async () => {
+	const { session } = await make("heads");
+	const tree = worktree("heads");
+	mkdirSync(join(tree, "src"));
+	writeFileSync(join(tree, "src", "HEAD"), "tracked\n");
+	git(tree, "add", ".");
+	git(tree, "commit", "-m", "a file named HEAD");
+	mkdirSync(join(tree, "build", "objects"), { recursive: true });
+	writeFileSync(join(tree, "build", "HEAD"), "ignored\n");
+	await remove(session, tree, (await look(session, tree)).seen);
+	assert.equal(existsSync(tree), false);
+	assert.match(git(repo, "log", "-1", "--format=%s", "heads"), /a file named HEAD/);
 });
 
 it("refuses while a rebase, merge, cherry-pick, revert, am or bisect is under way", async () => {
@@ -292,6 +313,30 @@ it("refuses while a rebase, merge, cherry-pick, revert, am or bisect is under wa
 	assert.equal(readFileSync(join(tree, ".gitignore"), "utf8"), "hours of work\n");
 });
 
+it("refuses while only an autostash, or only the rest of a cherry-pick, is left", async () => {
+	const { session } = await make("left");
+	const tree = worktree("left");
+	const kept = (name: string) => existsSync(join(git(tree, "rev-parse", "--absolute-git-dir"), name));
+	git(tree, "checkout", "-b", "picks");
+	for (const text of ["one more", "two more"]) {
+		writeFileSync(join(tree, "a.txt"), text);
+		git(tree, "commit", "-am", text);
+	}
+	git(tree, "checkout", "left");
+	writeFileSync(join(tree, "a.txt"), "mine");
+	git(tree, "commit", "-am", "mine");
+	writeFileSync(join(tree, ".gitignore"), "hours of work\n");
+	assert.throws(() => git(tree, "merge", "--squash", "--autostash", "picks"));
+	assert.ok(kept("MERGE_AUTOSTASH") && !kept("MERGE_HEAD"));
+	await refuses(session, tree, /underWay/);
+	git(tree, "reset", "--hard");
+	assert.throws(() => git(tree, "cherry-pick", "left..picks"));
+	writeFileSync(join(tree, "a.txt"), "both");
+	git(tree, "commit", "-am", "by hand");
+	assert.ok(kept("sequencer") && !kept("CHERRY_PICK_HEAD"));
+	await refuses(session, tree, /underWay/);
+});
+
 it("names a commit that only a ref of the worktree itself has", async () => {
 	const { session } = await make("refs");
 	const tree = worktree("refs");
@@ -302,6 +347,23 @@ it("names a commit that only a ref of the worktree itself has", async () => {
 		loose.names.map((name) => name.replace(/^\w+ /, "")),
 		["only a ref"],
 	);
+});
+
+it("uses --force only against git's objection to named files, not to a submodule", async () => {
+	await make("forced");
+	const tree = worktree("forced");
+	git(tree, "-c", "protocol.file.allow=always", "submodule", "add", join(dir, "remote.git"), "lib");
+	git(tree, "commit", "-m", "lib");
+	git(tree, "submodule", "deinit", "-f", "lib");
+	git(tree, "checkout", "--detach", "main");
+	const modules = git(tree, "rev-parse", "--path-format=absolute", "--git-path", "modules/lib");
+	const env = new NodeExecutionEnv({ cwd: dir });
+	// Straight to `remove`: `contents` refuses this worktree before.
+	const checkout = (await Checkout.at(env, tree, context))!;
+	const named = { uncommitted: { count: 1, names: ["new.txt"] } } as Contents;
+	writeFileSync(join(tree, "new.txt"), "new\n");
+	await assert.rejects(checkout.remove(named), /gitFailed/);
+	assert.ok(existsSync(modules));
 });
 
 it("lets git refuse what it objects to beside the named files", async () => {

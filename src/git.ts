@@ -165,33 +165,20 @@ export class Checkout {
 		for (const name of UNDER_WAY) if (await this.#has(`${own}/${name}`)) throw refusal(messages.message("underWay"));
 		// Submodules' repositories, also of those not checked out now.
 		if (await this.#has(`${own}/modules`)) throw refusal(messages.message("holdsRepository", `${own}/modules`));
-		// Every repository has a file HEAD, a bare one no `.git`.
+		const names = ["(", "-name", ".git", "-prune", "-o", "-name", "HEAD", ")"];
 		const inside = await exec(
 			this.#env,
 			this.top,
-			[
-				"find",
-				this.top,
-				"-mindepth",
-				"2",
-				"(",
-				"-name",
-				".git",
-				"-prune",
-				"-o",
-				"-name",
-				"HEAD",
-				"-type",
-				"f",
-				")",
-				"-print",
-			],
+			["find", this.top, "-mindepth", "2", ...names, "-print0"],
 			this.#context,
 		);
 		if (!inside.ok) throw refusal(messages.message("gitFailed", inside.stderr));
-		const [first] = lines(inside.stdout);
-		if (first !== undefined)
-			throw refusal(messages.message("holdsRepository", first.slice(0, first.lastIndexOf("/"))));
+		for (const path of inside.stdout.split("\0").filter((each) => each !== "")) {
+			const folder = path.slice(0, path.lastIndexOf("/"));
+			// A bare repository has no `.git`, but these three.
+			const bare = async () => (await this.#has(`${folder}/objects`)) && (await this.#has(`${folder}/refs`));
+			if (path.endsWith("/.git") || (await bare())) throw refusal(messages.message("holdsRepository", folder));
+		}
 	}
 
 	/** Files here that `git status` was told to pass over: `--skip-worktree`, `--assume-unchanged`. */

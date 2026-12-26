@@ -34,7 +34,7 @@ in that folder any more.
 - To remove a worktree while git is in the middle of a rebase, merge, cherry-pick, revert, am or bisect there. A stopped
   rebase, for one, can hold edits (its autostash) that no list shows.
 - To remove a worktree that holds another repository: a submodule, also one not checked out now, or a clone in any of its
-  folders, ignored ones too. Its commits would go with it. Any file named `HEAD` in a subfolder counts as one.
+  folders, ignored ones too. Its commits would go with it.
 - To remove what git itself won't: a locked worktree. The plugin uses `--force` only when git's one objection is the
   files the sheet named.
 - To make a branch or a folder that exists. When making fails halfway, it takes back what it made.
@@ -46,6 +46,9 @@ Only people with Use on the machine can do any of this. Agents can't.
 - A new worktree has only what git tracks: no `.env`, no installed packages.
 - Git names a folder that is new or ignored as a whole (`node_modules/`), not each file in it. So a file that comes into
   such a folder, or a new edit of a file already listed, doesn't count as a change after the sheet opened.
+- Git reports a file as unchanged when only what a clean filter strips was edited, such as the output of a notebook. The
+  sheet doesn't name such an edit, and it is deleted.
+- A commit that only `ORIG_HEAD` or `FETCH_HEAD` of the worktree has isn't named either.
 - A process an agent left running in the folder, or a program outside Pi, isn't noticed.
 - "Not pushed" is what git knew at the last fetch or push. The plugin contacts no remote.
 - Any worktree right inside `<repository>.worktrees` counts as made here, also one you made there by hand.
