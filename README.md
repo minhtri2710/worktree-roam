@@ -1,0 +1,56 @@
+# Worktrees
+
+Two sessions in one folder change each other's files. With this plugin a session gets a git worktree: a branch and a
+folder of its own.
+
+## Use
+
+**Start.** In the coding app's rail, open the menu of a project and choose "New session in a worktree". Give the new
+branch a name and say where it starts: a branch, a tag or a commit. The plugin makes the branch and its worktree, and a
+session that works there. Changes you haven't committed stay in the project's folder.
+
+The project's folder must be in a git repository. Worktrees are beside it, never inside: branch `fix/login` of
+`~/work/shop` is in `~/work/shop.worktrees/fix-login`.
+
+**Remove.** While you look at a session that works in such a worktree, the title bar shows its branch. Press it to
+remove the worktree. A sheet names first:
+
+- files that are not committed, and files git ignores, such as `.env`: they are deleted;
+- commits that no branch has: they are lost;
+- commits that are not pushed: they stay, but only on this machine;
+- how many other sessions work in the folder.
+
+Nothing is removed before you confirm. The branch and its commits always stay. The session stays too, but it can't work
+in that folder any more.
+
+## When it refuses
+
+- To remove, when a listed file, a commit or a session came or went after the sheet opened. Look again.
+- To remove while an agent works in the folder.
+- To remove a folder that is no worktree made here: the repository itself, or a worktree you made elsewhere.
+- To remove a worktree with submodules: their own commits would go with it. Use git yourself.
+- To make a branch or a folder that exists. When making fails halfway, it takes back what it made.
+
+Only people with Use on the machine can do any of this. Agents can't.
+
+## Good to know
+
+- A new worktree has only what git tracks: no `.env`, no installed packages.
+- Git names a folder that is new or ignored as a whole (`node_modules/`), not each file in it. So a file that comes into
+  such a folder, or a new edit of a file already listed, doesn't count as a change after the sheet opened.
+- A process an agent left running in the folder, or a program outside Pi, isn't noticed.
+- "Not pushed" is what git knew at the last fetch or push. The plugin contacts no remote.
+- Any worktree right inside `<repository>.worktrees` counts as made here, also one you made there by hand.
+- Git may run hooks of the repository, such as `post-checkout`, when a worktree is made.
+
+## Develop
+
+```sh
+npm install --ignore-scripts
+npm run link
+npm run check
+npm test
+```
+
+The page test needs Chrome or Chromium; `CHROMIUM_BIN` names one it does not find by itself. `PI_ROAM_SHOTS` names the
+folder its screenshots go to.

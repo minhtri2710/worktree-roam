@@ -1,0 +1,39 @@
+.view {
+	box-sizing: border-box;
+	inline-size: 100%;
+	max-inline-size: 36rem;
+	margin-inline: auto;
+	padding: var(--semantic-dimension-space-padding-medium);
+}
+
+.branch {
+	max-inline-size: 14rem;
+}
+
+.name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.path {
+	overflow-wrap: anywhere;
+}
+
+.contents {
+	max-block-size: 40vh;
+	overflow-y: auto;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.contents p {
+	margin-block: 0.5rem 0.25rem;
+}
+
+.contents ul {
+	margin: 0;
+	padding-inline-start: 1.25rem;
+	color: var(--semantic-color-text-secondary);
+	overflow-wrap: anywhere;
+}

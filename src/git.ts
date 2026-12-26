@@ -1,0 +1,202 @@
+// Git for the worktrees of sessions, on ideas of swarm-roam's src/git.ts. Every worktree is in `<main checkout>.worktrees`,
+// beside the repository: inside it, agents would read the main checkout's AGENTS.md too.
+import { createHash } from "node:crypto";
+import { type Context, invalid, type MessageData } from "@earendil-works/pi-roam/v1";
+import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/server";
+import { type Contents, NAMED_MAX, type Named } from "../contract.ts";
+import { messages } from "../messages.ts";
+
+const TIMEOUT_S = 600;
+/** The branches' log entries one command takes as arguments. */
+const LOG_MAX = 10_000;
+
+export const refusal = (message: MessageData) => invalid("args", `worktree: ${message.key}`, { message });
+
+async function exec(env: ExecutionEnv, cwd: string, command: readonly string[], context: Context) {
+	let stdout = "";
+	let stderr = "";
+	const ran = await env.exec(
+		command,
+		{
+			cwd,
+			timeout: TIMEOUT_S,
+			env: { GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
+			onOutput: (text, _context, { stream }) => {
+				if (stream === "stdout") stdout += text;
+				else stderr += text;
+			},
+		},
+		context,
+	);
+	if (!ran.ok) throw refusal(messages.message("gitFailed", ran.error.message));
+	return { ok: ran.value.exitCode === 0, stdout, stderr: stderr.trim() };
+}
+
+const lines = (text: string) => text.split("\n").filter((line) => line !== "");
+
+function named(names: readonly string[]): Named {
+	return { count: names.length, names: names.slice(0, NAMED_MAX) };
+}
+
+/** A checkout of a git repository. */
+export class Checkout {
+	readonly #env: ExecutionEnv;
+	readonly #context: Context;
+	/** Its top folder, and the asked folder below it (`""`: the top). */
+	readonly top: string;
+	readonly #prefix: string;
+	/** The folder of the repository's worktrees made here. */
+	readonly #folder: string;
+	readonly #main: string;
+
+	private constructor(env: ExecutionEnv, context: Context, top: string, prefix: string, main: string) {
+		this.#env = env;
+		this.#context = context;
+		this.top = top;
+		this.#prefix = prefix;
+		this.#main = main;
+		this.#folder = `${main}.worktrees/`;
+	}
+
+	/** The checkout `folder` is in; `undefined`: none. */
+	static async at(env: ExecutionEnv, folder: string, context: Context): Promise<Checkout | undefined> {
+		const found = await env.exists(folder, context);
+		if (!found.ok || !found.value) return undefined;
+		const top = await exec(env, folder, ["git", "rev-parse", "--show-toplevel"], context);
+		if (!top.ok) {
+			if (top.stderr.includes("not a git repository")) return undefined;
+			throw refusal(messages.message("gitFailed", top.stderr));
+		}
+		const asked = async (...args: string[]) => {
+			const { ok, stdout, stderr } = await exec(env, folder, ["git", ...args], context);
+			if (!ok) throw refusal(messages.message("gitFailed", stderr));
+			return stdout;
+		};
+		const [first = ""] = (await asked("worktree", "list", "--porcelain", "-z")).split("\0");
+		const prefix = (await asked("rev-parse", "--show-prefix")).replace(/\n$/, "");
+		return new Checkout(env, context, top.stdout.replace(/\n$/, ""), prefix, first.slice("worktree ".length));
+	}
+
+	#run(cwd: string, args: readonly string[]) {
+		return exec(
+			this.#env,
+			cwd,
+			["git", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", ...args],
+			this.#context,
+		);
+	}
+
+	async #git(cwd: string, ...args: string[]): Promise<string> {
+		const { ok, stdout, stderr } = await this.#run(cwd, args);
+		if (!ok) throw refusal(messages.message("gitFailed", stderr));
+		return stdout;
+	}
+
+	get ours(): boolean {
+		return this.top.startsWith(this.#folder) && !this.top.slice(this.#folder.length).includes("/");
+	}
+
+	async branch(): Promise<string | null> {
+		const { ok, stdout } = await this.#run(this.top, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+		return ok ? stdout.trim() : null;
+	}
+
+	/**
+	 * Makes `branch` from commit `from` and its worktree. Answers the folder to work in, as deep in it as the asked one,
+	 * and `undo`. A failure undoes what this call made, and nothing else.
+	 */
+	async add(branch: string, from: string) {
+		if ((await this.#git(this.top, "rev-parse", "--show-superproject-working-tree")).trim() !== "")
+			throw refusal(messages.message("submodule"));
+		const ref = `refs/heads/${branch}`;
+		if (branch.startsWith("-") || !(await this.#run(this.top, ["check-ref-format", ref])).ok)
+			throw refusal(messages.message("badBranch", branch));
+		const commit = await this.#run(this.top, [
+			"rev-parse",
+			"--verify",
+			"--quiet",
+			"--end-of-options",
+			`${from}^{commit}`,
+		]);
+		if (!commit.ok) throw refusal(messages.message("noCommit", from));
+		const sha = commit.stdout.trim();
+		if ((await this.#run(this.top, ["rev-parse", "--verify", "--quiet", ref])).ok)
+			throw refusal(messages.message("branchThere", branch));
+
+		const path = this.#folder + branch.replaceAll("/", "-");
+		const parent = await this.#env.createDir(this.#folder, { recursive: true }, this.#context);
+		if (!parent.ok) throw refusal(messages.message("gitFailed", parent.error.message));
+		// `mkdir` and `git branch` fail for what is there already, so what is undone below is this call's own.
+		if (!(await exec(this.#env, this.#main, ["mkdir", path], this.#context)).ok)
+			throw refusal(messages.message("folderThere", path));
+		let branched = false;
+		const undo = async () => {
+			await this.#run(this.#main, ["worktree", "remove", "--force", path]);
+			await exec(this.#env, this.#main, ["rmdir", path], this.#context);
+			if (branched) await this.#run(this.#main, ["update-ref", "-d", ref, sha]);
+		};
+		try {
+			await this.#git(this.top, "branch", "--no-track", branch, sha);
+			branched = true;
+			await this.#git(this.top, "worktree", "add", path, branch);
+			const deep = await this.#env.exists(`${path}/${this.#prefix}`, this.#context);
+			return { folder: deep.ok && deep.value ? `${path}/${this.#prefix}`.replace(/\/$/, "") : path, undo };
+		} catch (error) {
+			await undo();
+			throw error;
+		}
+	}
+
+	/** What a removal would delete here, or leave on this machine alone. */
+	async contents(others: readonly string[]): Promise<Contents> {
+		if (!this.ours) throw refusal(messages.message("notOurs"));
+		// Each option also undoes a setting of the person's that would hide files.
+		const status = await this.#git(
+			this.top,
+			...["status", "--porcelain", "-z", "--ignored", "--untracked-files=normal"],
+			...["--no-renames", "--ignore-submodules=none"],
+		);
+		const entries = status.split("\0").filter((entry) => entry !== "");
+		const files = (ignored: boolean) =>
+			named(entries.filter((entry) => entry.startsWith("!!") === ignored).map((entry) => entry.slice(3)));
+		const head = (await this.#git(this.top, "rev-parse", "HEAD")).trim();
+		const branch = await this.branch();
+		const loose = await this.#loose(head);
+		const unpushed = ["HEAD", "--not", "--remotes"];
+		return {
+			path: this.top,
+			branch,
+			uncommitted: files(false),
+			ignored: files(true),
+			unpushed: {
+				count: Number(await this.#git(this.top, "rev-list", "--count", ...unpushed)),
+				names: lines(await this.#git(this.top, "log", "--format=%h %s", `--max-count=${NAMED_MAX}`, ...unpushed)),
+			},
+			loose,
+			others: others.length,
+			seen: createHash("sha256")
+				.update(JSON.stringify([head, branch, status, loose, others]))
+				.digest("hex"),
+		};
+	}
+
+	/** The commits only this worktree's own log has, which goes with it. */
+	async #loose(head: string): Promise<Named> {
+		const visited = lines(await this.#git(this.top, "reflog", "show", "--format=%H", "HEAD"));
+		// Read in the main checkout: refs of the worktree alone, such as a bisect's, go with it too.
+		const tips = lines(await this.#git(this.#main, "log", "-g", "--branches", "--format=%H"));
+		const kept = ["--not", "--glob=refs/*", ...new Set(tips.slice(0, LOG_MAX))];
+		return named(
+			lines(await this.#git(this.#main, "log", "--format=%h %s", ...new Set([head, ...visited]), ...kept)),
+		);
+	}
+
+	/** Removes this worktree, which holds what `contents` says; its branch stays. */
+	async remove({ uncommitted }: Contents): Promise<void> {
+		// Git refuses a worktree with submodules only without --force, and with it deletes their repositories.
+		if (/^160000 /m.test(await this.#git(this.top, "ls-files", "--stage")))
+			throw refusal(messages.message("hasSubmodules"));
+		const force = uncommitted.count > 0 ? ["--force"] : [];
+		await this.#git(this.#main, "worktree", "remove", ...force, this.top);
+	}
+}

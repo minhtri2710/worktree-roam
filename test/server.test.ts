@@ -1,0 +1,234 @@
+// Each rule of the worktrees, on a real server and real git repositories.
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, afterEach, before, beforeEach, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+	type Ctx,
+	BACKGROUND_CONTEXT as context,
+	type PiRoamPrincipal,
+	type SessionId,
+	type TypedPath,
+	type WorkspaceId,
+} from "@earendil-works/pi-roam/v1";
+import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
+import { SessionControl } from "@earendil-works/pi-roam/v1/sessions";
+import {
+	callAnswer,
+	ids,
+	owner as machineOwner,
+	type PagePerson,
+	person,
+	TEST_MODEL_PROVIDER,
+	type TestServer,
+	testModelProvider,
+	testServer,
+} from "@earendil-works/pi-roam/v1/testing";
+import { type Contents, Worktrees } from "../contract.ts";
+import { git, makeProject, makeRepository, makeSession, thisDevice } from "./setup.ts";
+
+const ROOT = fileURLToPath(new URL("../", import.meta.url));
+
+let server: TestServer;
+let owner: PagePerson;
+let machine: MachineId;
+let dir: string;
+let repo: string;
+let project: WorkspaceId;
+
+before(async () => {
+	server = await testServer({ plugins: [ROOT, TEST_MODEL_PROVIDER] }, context);
+	owner = await machineOwner(server, context);
+	machine = await thisDevice(server);
+});
+after(() => server?.close(context));
+beforeEach(async () => {
+	({ dir, repo } = makeRepository());
+	project = await makeProject(server, owner, repo);
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+async function as<T>(who: PiRoamPrincipal, fn: (ctx: Ctx<PiRoamPrincipal>) => Promise<T>): Promise<T> {
+	return (await server.client(who, context)).root(fn, context);
+}
+const path = (folder: string) => folder as TypedPath;
+const make = (branch: string, from = "main", folder = repo): Promise<{ session: SessionId }> =>
+	as(owner, async (ctx) =>
+		(await ctx.get(Worktrees, { workspace: project, machine })).make({ folder: path(folder), branch, from }, ctx),
+	);
+const look = (session: WorkspaceId, folder: string): Promise<Contents> =>
+	as(owner, async (ctx) =>
+		(await ctx.get(Worktrees, { workspace: session, machine })).look({ folder: path(folder) }, ctx),
+	);
+const remove = (session: WorkspaceId, folder: string, seen: string): Promise<unknown> =>
+	as(owner, async (ctx) =>
+		(await ctx.get(Worktrees, { workspace: session, machine })).remove({ folder: path(folder), seen }, ctx),
+	);
+const branches = () => git(repo, "branch", "--format=%(refname:short)").split("\n");
+const worktree = (name: string) => join(`${repo}.worktrees`, name);
+
+it("makes the branch and its worktree beside the repository, and a session that works there", async () => {
+	mkdirSync(join(repo, "packages"));
+	writeFileSync(join(repo, "packages", "b.txt"), "b\n");
+	git(repo, "add", ".");
+	git(repo, "commit", "-m", "packages");
+	writeFileSync(join(repo, "a.txt"), "changed\n");
+	const { session } = await make("fix/login", "main", join(repo, "packages"));
+	const tree = worktree("fix-login");
+	assert.equal(git(tree, "branch", "--show-current"), "fix/login");
+	assert.equal(readFileSync(join(tree, "a.txt"), "utf8"), "one\n");
+	assert.equal(git(repo, "status", "--porcelain"), "M a.txt");
+	const { others } = await look(project, tree);
+	assert.equal(others, 1, "the session works in the worktree");
+	assert.equal((await look(session, join(tree, "packages"))).others, 0);
+});
+
+it("refuses a branch or folder that is there, and leaves both as they are", async () => {
+	git(repo, "branch", "kept");
+	await assert.rejects(make("kept"), /branchThere/);
+	mkdirSync(worktree("mine"), { recursive: true });
+	writeFileSync(join(worktree("mine"), "f"), "f");
+	await assert.rejects(make("mine"), /folderThere/);
+	assert.ok(existsSync(join(worktree("mine"), "f")));
+	assert.deepEqual(branches(), ["kept", "main"]);
+	await assert.rejects(make("--force"), /badBranch/);
+	await assert.rejects(make("new", "--all"), /noCommit/);
+});
+
+it("takes back the branch and the folder when git fails halfway", async () => {
+	writeFileSync(join(repo, ".git", "hooks", "post-checkout"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+	await assert.rejects(make("halfway"), /gitFailed/);
+	assert.deepEqual(branches(), ["main"]);
+	assert.equal(existsSync(worktree("halfway")), false);
+});
+
+it("names what is uncommitted, ignored, unpushed and on no branch", async () => {
+	const { session } = await make("full");
+	const tree = worktree("full");
+	// Settings that would hide files from a plain `git status`.
+	git(repo, "config", "status.showUntrackedFiles", "no");
+	git(tree, "commit", "--allow-empty", "-m", "on the branch");
+	git(tree, "checkout", "--detach");
+	git(tree, "commit", "--allow-empty", "-m", "on nothing");
+	git(tree, "checkout", "full");
+	writeFileSync(join(tree, "a.txt"), "two\n");
+	writeFileSync(join(tree, "new.txt"), "new\n");
+	writeFileSync(join(tree, ".env"), "KEY=1\n");
+	const seen = await look(session, tree);
+	assert.equal(seen.branch, "full");
+	assert.deepEqual(seen.uncommitted, { count: 2, names: ["a.txt", "new.txt"] });
+	assert.deepEqual(seen.ignored, { count: 1, names: [".env"] });
+	assert.deepEqual(
+		seen.unpushed.names.map((name) => name.replace(/^\w+ /, "")),
+		["on the branch"],
+	);
+	assert.deepEqual(
+		seen.loose.names.map((name) => name.replace(/^\w+ /, "")),
+		["on nothing"],
+	);
+});
+
+it("removes a worktree as the person saw it, and never its branch", async () => {
+	const { session } = await make("done");
+	const tree = worktree("done");
+	git(tree, "commit", "--allow-empty", "-m", "work");
+	const work = git(tree, "rev-parse", "HEAD");
+	writeFileSync(join(tree, "new.txt"), "new\n");
+	writeFileSync(join(tree, ".env"), "KEY=1\n");
+	await remove(session, tree, (await look(session, tree)).seen);
+	assert.equal(existsSync(tree), false);
+	assert.equal(git(repo, "rev-parse", "done"), work);
+});
+
+it("refuses a removal when a file, a commit or a session came since the person looked", async () => {
+	const { session } = await make("moving");
+	const tree = worktree("moving");
+	let { seen } = await look(session, tree);
+	writeFileSync(join(tree, ".env"), "KEY=1\n");
+	await assert.rejects(remove(session, tree, seen), /changed/);
+	({ seen } = await look(session, tree));
+	git(tree, "commit", "--allow-empty", "-m", "later");
+	await assert.rejects(remove(session, tree, seen), /changed/);
+	({ seen } = await look(session, tree));
+	// Through a link: the same folder by another name.
+	symlinkSync(tree, join(dir, "link"));
+	await makeSession(server, owner, project, machine, join(dir, "link"));
+	await assert.rejects(remove(session, tree, seen), /changed/);
+	assert.ok(existsSync(join(tree, ".env")));
+});
+
+it("removes only worktrees made here: not the repository, not one a person made elsewhere", async () => {
+	git(repo, "worktree", "add", "-b", "hand", join(dir, "hand"));
+	for (const folder of [repo, join(dir, "hand")]) {
+		await assert.rejects(look(project, folder), /notOurs/);
+		await assert.rejects(remove(project, folder, ""), /notOurs/);
+		assert.ok(existsSync(join(folder, "a.txt")));
+	}
+});
+
+it("takes back the branch and the folder when the session can't be made", async () => {
+	const { session } = await make("first"); // A session holds no sessions.
+	await assert.rejects(
+		as(owner, async (ctx) =>
+			(await ctx.get(Worktrees, { workspace: session, machine })).make(
+				{ folder: path(repo), branch: "nobody", from: "main" },
+				ctx,
+			),
+		),
+		/leafHoldsNoWorkspaces/,
+	);
+	assert.deepEqual(branches(), ["first", "main"]);
+	assert.equal(existsSync(worktree("nobody")), false);
+});
+
+it("takes a branch name as long as the form allows", async () => {
+	const long = "b".repeat(200);
+	const { session } = await make(long);
+	assert.equal((await look(session, worktree(long))).branch, long);
+});
+
+it("refuses a removal while an agent works there", async () => {
+	const provider = await testModelProvider(
+		server,
+		{ workspace: project, by: owner, script: [callAnswer("bash", { command: "sleep 20" }), "Done."] },
+		context,
+	);
+	await make("busy");
+	const tree = worktree("busy");
+	const model = { provider, model: ids.model("faux-1"), thinking: "off" } as const;
+	const other = await makeSession(server, owner, project, machine, tree, { model });
+	const { seen } = await look(project, tree);
+	await server.host.root(async (ctx) => {
+		const control = await ctx.get(SessionControl, { session: other });
+		const author = { kind: "plugin", plugin: ids.plugin("beowulf.worktree"), name: "Test" } as const;
+		await control.send({ text: "Go.", author, requestId: "go", whenBusy: "steer" }, ctx);
+		await assert.rejects(remove(project, tree, seen), /working/);
+		await control.stop({}, ctx);
+	}, context);
+	assert.ok(existsSync(join(tree, "a.txt")));
+});
+
+it("refuses to remove a worktree with a submodule, whose own commits would go", async () => {
+	const { session } = await make("sub");
+	const tree = worktree("sub");
+	git(tree, "-c", "protocol.file.allow=always", "submodule", "add", join(dir, "remote.git"), "lib");
+	const { seen } = await look(session, tree);
+	await assert.rejects(remove(session, tree, seen), /hasSubmodules/);
+	assert.ok(existsSync(join(tree, "lib", "a.txt")));
+});
+
+it("serves people with Use on the machine only", async () => {
+	const { session } = await make("closed");
+	const viewer = await person(server, { name: "Ann", in: [project], role: "viewer" }, context);
+	for (const [who, why] of [
+		[viewer, /Use on the machine only/],
+		[{ kind: "worker", session } as PiRoamPrincipal, /people only/],
+	] as const)
+		await assert.rejects(
+			as(who, async (ctx) =>
+				(await ctx.get(Worktrees, { workspace: session, machine })).look({ folder: path(worktree("closed")) }, ctx),
+			),
+			why,
+		);
+});

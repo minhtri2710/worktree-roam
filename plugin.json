@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "beowulf.worktree",
+	"version": "0.1.0",
+	"title": "Worktrees",
+	"description": "A new session in a git worktree of its own, beside the project's folder, and a removal that names first what it would delete.",
+	"icon": "call_split",
+	"requires": ["pi.sessions", "pi.environments", "pi.files", "pi.coding", "pi.chrome", "pi.transcript"]
+}
