@@ -1,6 +1,16 @@
 // Each rule of the worktrees, on a real server and real git repositories.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { after, afterEach, before, beforeEach, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -25,6 +35,7 @@ import {
 	type TestServer,
 	testModelProvider,
 	testServer,
+	thingsStore,
 } from "@earendil-works/pi-roam/v1/testing";
 import { type Contents, Worktrees } from "../contract.ts";
 import { Checkout } from "../src/git.ts";
@@ -94,7 +105,7 @@ it("refuses a branch or folder that is there, and leaves both as they are", asyn
 	await assert.rejects(make("mine"), /folderThere/);
 	assert.ok(existsSync(join(worktree("mine"), "f")));
 	assert.deepEqual(branches(), ["kept", "main"]);
-	await assert.rejects(make("--force"), /badBranch/);
+	for (const name of ["--force", "HEAD", "@"]) await assert.rejects(make(name), /badBranch/);
 	await assert.rejects(make("new", "--all"), /noCommit/);
 });
 
@@ -388,4 +399,59 @@ it("serves people with Use on the machine only", async () => {
 			),
 			why,
 		);
+});
+
+it("refuses who may make no session there before git makes or runs anything", async () => {
+	const ran = join(dir, "ran");
+	writeFileSync(join(repo, ".git", "hooks", "post-checkout"), `#!/bin/sh\ntouch "${ran}"\n`, { mode: 0o755 });
+	const viewer = await person(server, { name: "Bea", in: [project], role: "viewer" }, context);
+	const source = { kind: "plugin", plugin: ids.plugin("beowulf.worktree") } as const;
+	const party = { kind: "person", person: viewer.person } as const;
+	const things = await thingsStore(server.host, context);
+	await things.setRole({ workspace: project, party, role: "editor", thing: machine, source, by: source }, context);
+	await assert.rejects(
+		as(viewer, async (ctx) =>
+			(await ctx.get(Worktrees, { workspace: project, machine })).make(
+				{ folder: path(repo), branch: "nobody", from: "main" },
+				ctx,
+			),
+		),
+		/noMake/,
+	);
+	assert.equal(existsSync(ran), false);
+	assert.deepEqual(branches(), ["main"]);
+});
+
+it("says why a folder can't be made, not that it is there", async () => {
+	mkdirSync(`${repo}.worktrees`);
+	chmodSync(`${repo}.worktrees`, 0o555);
+	await assert.rejects(make("closed-off"), /gitFailed/);
+	assert.deepEqual(branches(), ["main"]);
+});
+
+it("refuses a worktree on a branch without a commit, whose log git can't read", async () => {
+	const { session } = await make("unborn");
+	git(worktree("unborn"), "checkout", "--orphan", "fresh");
+	await refuses(session, worktree("unborn"), /noCommitYet/);
+});
+
+it("reads a worktree's log of any length", async () => {
+	const { session } = await make("long-log");
+	const tree = worktree("long-log");
+	const tip = git(tree, "rev-parse", "HEAD");
+	const count = 30_000;
+	const commits = Array.from({ length: count }, (_, i) => {
+		const parent = i === 0 ? `from ${tip}\n` : "";
+		return `commit refs/tmp/log\nmark :${i + 1}\ncommitter T <t@example.com> ${1700000000 + i} +0000\ndata 1\nx\n${parent}\n`;
+	});
+	const marks = join(dir, "marks");
+	execFileSync("git", ["fast-import", "--quiet", `--export-marks=${marks}`], { cwd: repo, input: commits.join("") });
+	git(repo, "update-ref", "-d", "refs/tmp/log");
+	const shas = readFileSync(marks, "utf8")
+		.trim()
+		.split("\n")
+		.map((line) => line.split(" ")[1]);
+	const log = join(git(tree, "rev-parse", "--absolute-git-dir"), "logs", "HEAD");
+	writeFileSync(log, shas.map((sha) => `${tip} ${sha} T <t@example.com> 1700000000 +0000\tcommit: x\n`).join(""));
+	assert.equal((await look(session, tree)).loose.count, count);
 });

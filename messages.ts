@@ -41,6 +41,7 @@ export const messages = worktreePlugin.messages({
 		lookAgain: "Look again",
 		underWay:
 			"Git is in the middle of a rebase, merge, cherry-pick, revert, am or bisect there. Finish or abort it first.",
+		noCommitYet: "The branch checked out there has no commit yet. Commit, or check out another branch, first.",
 		holdsRepository: (path: string) =>
 			`There is another git repository in ${path}. Its commits would be deleted too. Move it away, or remove the worktree with git yourself.`,
 	},

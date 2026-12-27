@@ -33,6 +33,8 @@ in that folder any more.
 - To remove a folder that is no worktree made here: the repository itself, or a worktree you made elsewhere.
 - To remove a worktree while git is in the middle of a rebase, merge, cherry-pick, revert, am or bisect there. A stopped
   rebase, for one, can hold edits (its autostash) that no list shows.
+- To remove a worktree whose branch has no commit yet (`git checkout --orphan`): git can't read there which commits would
+  be lost.
 - To remove a worktree that holds another repository: a submodule, also one not checked out now, or a clone in any of its
   folders, ignored ones too. Its commits would go with it.
 - To remove what git itself won't: a locked worktree. The plugin uses `--force` only when git's one objection is the

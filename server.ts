@@ -87,10 +87,11 @@ export default defineFacet((host) => {
 				},
 				// Once begun, git goes on when the page is gone: half a worktree helps nobody.
 				make: async ({ folder, branch, from }, ctx) => {
+					// Asked before git makes anything or runs a hook.
+					const place = withTicks(await ctx.get(Workspace, { workspace }), "make");
+					if (place === undefined) throw refusal(messages.message("noMake"));
 					const made = await (await must(folder, BACKGROUND_CONTEXT)).add(branch, from);
 					try {
-						const place = withTicks(await ctx.get(Workspace, { workspace }), "make");
-						if (place === undefined) throw refusal(messages.message("noMake"));
 						const input = { location: { kind: "folder", location: { machine, folder: made.folder } } };
 						const session = await place.makeWorkspace({ kind: SessionWorkspace.name, name: branch, input }, ctx);
 						return { session: sessionOf(session.workspace) };

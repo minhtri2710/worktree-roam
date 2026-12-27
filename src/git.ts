@@ -9,6 +9,8 @@ import { messages } from "../messages.ts";
 const TIMEOUT_S = 600;
 /** The branches' log entries one command takes as arguments. */
 const LOG_MAX = 10_000;
+/** The entries of the worktree's own log beside them: more arguments than a machine takes would fail the command. */
+const VISITED_MAX = 5_000;
 /** What git keeps in a worktree's own git folder while an operation is under way; some hold work, as an autostash. */
 const UNDER_WAY = [
 	...["rebase-merge", "rebase-apply", "MERGE_HEAD", "MERGE_AUTOSTASH"],
@@ -114,7 +116,7 @@ export class Checkout {
 		if ((await this.#git(this.top, "rev-parse", "--show-superproject-working-tree")).trim() !== "")
 			throw refusal(messages.message("submodule"));
 		const ref = `refs/heads/${branch}`;
-		if (branch.startsWith("-") || !(await this.#run(this.top, ["check-ref-format", ref])).ok)
+		if (/^(-|HEAD$|@$)/.test(branch) || !(await this.#run(this.top, ["check-ref-format", ref])).ok)
 			throw refusal(messages.message("badBranch", branch));
 		const commit = await this.#run(this.top, [
 			"rev-parse",
@@ -132,8 +134,13 @@ export class Checkout {
 		const parent = await this.#env.createDir(this.#folder, { recursive: true }, this.#context);
 		if (!parent.ok) throw refusal(messages.message("gitFailed", parent.error.message));
 		// `mkdir` and `git branch` fail for what is there already, so what is undone below is this call's own.
-		if (!(await exec(this.#env, this.#main, ["mkdir", path], this.#context)).ok)
-			throw refusal(messages.message("folderThere", path));
+		const folder = await exec(this.#env, this.#main, ["mkdir", path], this.#context);
+		if (!folder.ok)
+			throw refusal(
+				folder.stderr.includes("File exists")
+					? messages.message("folderThere", path)
+					: messages.message("gitFailed", folder.stderr),
+			);
 		let branched = false;
 		const undo = async () => {
 			await this.#run(this.#main, ["worktree", "remove", "--force", path]);
@@ -161,6 +168,9 @@ export class Checkout {
 	/** Refuses where a removal would delete work that `contents` can't name. */
 	async #check(): Promise<void> {
 		if (!this.ours) throw refusal(messages.message("notOurs"));
+		// Git reads no log of a branch without a commit, so what the worktree had before can't be named.
+		if (!(await this.#run(this.top, ["rev-parse", "--verify", "--quiet", "HEAD"])).ok)
+			throw refusal(messages.message("noCommitYet"));
 		const own = (await this.#git(this.top, "rev-parse", "--absolute-git-dir")).replace(/\n$/, "");
 		for (const name of UNDER_WAY) if (await this.#has(`${own}/${name}`)) throw refusal(messages.message("underWay"));
 		// Submodules' repositories, also of those not checked out now.
@@ -243,9 +253,14 @@ export class Checkout {
 		// Read in the main checkout, which doesn't know this worktree's own refs.
 		const tips = lines(await this.#git(this.#main, "log", "-g", "--branches", "--format=%H"));
 		const kept = ["--not", "--glob=refs/*", ...new Set(tips.slice(0, LOG_MAX))];
-		return named(
-			lines(await this.#git(this.#main, "log", "--format=%h %s", ...new Set([head, ...visited, ...own]), ...kept)),
-		);
+		const seen = [...new Set([head, ...visited, ...own])];
+		const loose = new Set<string>();
+		for (let at = 0; at < seen.length; at += VISITED_MAX) {
+			const some = seen.slice(at, at + VISITED_MAX);
+			for (const line of lines(await this.#git(this.#main, "log", "--format=%h %s", ...some, ...kept)))
+				loose.add(line);
+		}
+		return named([...loose]);
 	}
 
 	/** Removes this worktree, which holds what `contents` says; its branch stays. */
