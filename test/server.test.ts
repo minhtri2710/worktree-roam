@@ -19,6 +19,7 @@ import {
 	BACKGROUND_CONTEXT as context,
 	type PiRoamPrincipal,
 	type SessionId,
+	sleep,
 	type TypedPath,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
@@ -461,6 +462,29 @@ it("refuses who may make no session there before git makes or runs anything", as
 	);
 	assert.equal(existsSync(ran), false);
 	assert.deepEqual(branches(), ["main"]);
+});
+
+it("refuses who lost the right to make a session while git ran, and takes back what git made", async () => {
+	const editor = await person(server, { name: "Lost", in: [project], role: "editor" }, context);
+	const things = await thingsStore(server.host, context);
+	const source = { kind: "plugin", plugin: ids.plugin("beowulf.worktree") } as const;
+	const party = { kind: "person", person: editor.person } as const;
+	await things.setRole({ workspace: project, party, role: "editor", thing: machine, source, by: source }, context);
+	const mark = join(dir, "hook-runs");
+	const hook = `#!/bin/sh\ntouch "${mark}"; sleep 2\n`;
+	writeFileSync(join(repo, ".git", "hooks", "post-checkout"), hook, { mode: 0o755 });
+	const making = as(editor, async (ctx) =>
+		(await ctx.get(Worktrees, { workspace: project, machine })).make(
+			{ folder: path(repo), branch: "lost", from: "main" },
+			ctx,
+		),
+	);
+	const refused = assert.rejects(making, /noMake/);
+	while (!existsSync(mark)) await sleep(30, context);
+	await things.setRole({ workspace: project, party, role: "viewer", source, by: source }, context);
+	await refused;
+	assert.deepEqual(branches(), ["main"]);
+	assert.equal(existsSync(worktree("lost")), false);
 });
 
 it("says why a folder can't be made, not that it is there", async () => {
