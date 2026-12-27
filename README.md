@@ -53,6 +53,10 @@ Only people with Use on the machine can do any of this. Agents can't.
   sheet doesn't name such an edit, and it is deleted.
 - A commit that only `ORIG_HEAD` or `FETCH_HEAD` of the worktree has isn't named either.
 - A process an agent left running in the folder, or a program outside Pi, isn't noticed.
+- Two kinds of session aren't noticed either, so the sheet doesn't count them and the folder can be removed while their
+  agent works in it: one whose folder is stored under a second path that the system keeps apart, such as
+  `/System/Volumes/Data/Users/...` for `/Users/...` on a Mac; and one whose folders Pi can't read, as it then reports
+  none.
 - "Not pushed" is what git knew at the last fetch or push. The plugin contacts no remote.
 - Any worktree right inside `<repository>.worktrees` counts as made here, also one you made there by hand.
 - Git may run hooks of the repository, such as `post-checkout`, when a worktree is made.
