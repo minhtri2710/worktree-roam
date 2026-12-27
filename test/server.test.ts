@@ -482,8 +482,7 @@ it("reads a worktree's log of any length", async () => {
 	const tip = git(tree, "rev-parse", "HEAD");
 	const count = 30_000;
 	const commits = Array.from({ length: count }, (_, i) => {
-		const parent = i === 0 ? `from ${tip}\n` : "";
-		return `commit refs/tmp/log\nmark :${i + 1}\ncommitter T <t@example.com> ${1700000000 + i} +0000\ndata 1\nx\n${parent}\n`;
+		return `commit refs/tmp/log\nmark :${i + 1}\ncommitter T <t@example.com> ${1700000000 + i} +0000\ndata 1\nx\nfrom ${tip}\n\n`;
 	});
 	const marks = join(dir, "marks");
 	execFileSync("git", ["fast-import", "--quiet", `--export-marks=${marks}`], { cwd: repo, input: commits.join("") });
