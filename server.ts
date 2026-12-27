@@ -37,7 +37,7 @@ export default defineFacet((host) => {
 			const keep = self.registry(MachineConnections);
 			const runtime = self.registry(ServerRuntime);
 			/** The sessions whose agents work in `folder` or below it, and whether one is at work now. */
-			const sessionsIn = (folder: string, context: Context) =>
+			const sessionsIn = (checkout: Checkout, folder: string, context: Context) =>
 				runtime.value.host.root(async (root) => {
 					const all = await root.get(SelectionList, {
 						screen: `${worktreePlugin.id("sessions")}:${uuidv7()}`,
@@ -55,7 +55,8 @@ export default defineFacet((host) => {
 								await root.get(PlaceFoldersOf, { workspace: session, machine }),
 								root,
 							);
-							if (!folders.some((each) => `${each}/`.startsWith(`${folder}/`))) continue;
+							const inside = await Promise.all(folders.map((each) => checkout.within(each, folder)));
+							if (!inside.includes(true)) continue;
 							// `null`: it never ran.
 							const ran = summary as SessionSummary | null;
 							found.push({ session, working: ran !== null && (ran.run === "busy" || ran.busy > 0) });
@@ -76,7 +77,7 @@ export default defineFacet((host) => {
 				return found;
 			};
 			const look = async (checkout: Checkout, context: Context) => {
-				const there = await sessionsIn(checkout.top, context);
+				const there = await sessionsIn(checkout, checkout.top, context);
 				const others = there.map(({ session }) => session).filter((session) => session !== workspace);
 				return { there, contents: await checkout.contents(others) };
 			};
@@ -90,14 +91,15 @@ export default defineFacet((host) => {
 					// Asked before git makes anything or runs a hook.
 					const place = withTicks(await ctx.get(Workspace, { workspace }), "make");
 					if (place === undefined) throw refusal(messages.message("noMake"));
-					const made = await (await must(folder, BACKGROUND_CONTEXT)).add(branch, from);
+					const checkout = await must(folder, BACKGROUND_CONTEXT);
+					const made = await checkout.add(branch, from);
 					try {
 						const input = { location: { kind: "folder", location: { machine, folder: made.folder } } };
 						const session = await place.makeWorkspace({ kind: SessionWorkspace.name, name: branch, input }, ctx);
 						return { session: sessionOf(session.workspace) };
 					} catch (error) {
 						// The call may have ended after the session was there.
-						if ((await sessionsIn(made.folder, BACKGROUND_CONTEXT)).length === 0) await made.undo();
+						if ((await sessionsIn(checkout, made.folder, BACKGROUND_CONTEXT)).length === 0) await made.undo();
 						throw error;
 					}
 				},

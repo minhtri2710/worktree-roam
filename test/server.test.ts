@@ -201,25 +201,66 @@ it("takes a branch name as long as the form allows", async () => {
 	assert.equal((await look(session, worktree(long))).branch, long);
 });
 
-it("refuses a removal while an agent works there", async () => {
+/** A second session in `tree`; `go` has its agent work there for a while, `stop` ends that. */
+async function agentIn(tree: string) {
 	const provider = await testModelProvider(
 		server,
 		{ workspace: project, by: owner, script: [callAnswer("bash", { command: "sleep 20" }), "Done."] },
 		context,
 	);
-	await make("busy");
-	const tree = worktree("busy");
 	const model = { provider, model: ids.model("faux-1"), thinking: "off" } as const;
 	const other = await makeSession(server, owner, project, machine, tree, { model });
+	const author = { kind: "plugin", plugin: ids.plugin("beowulf.worktree"), name: "Test" } as const;
+	return {
+		go: () =>
+			server.host.root(async (ctx) => {
+				const control = await ctx.get(SessionControl, { session: other });
+				await control.send({ text: "Go.", author, requestId: "go", whenBusy: "steer" }, ctx);
+			}, context),
+		stop: () =>
+			server.host.root(async (ctx) => {
+				await (await ctx.get(SessionControl, { session: other })).stop({}, ctx);
+			}, context),
+	};
+}
+
+it("refuses a removal while an agent works there", async () => {
+	await make("busy");
+	const tree = worktree("busy");
+	const agent = await agentIn(tree);
 	const { seen } = await look(project, tree);
-	await server.host.root(async (ctx) => {
-		const control = await ctx.get(SessionControl, { session: other });
-		const author = { kind: "plugin", plugin: ids.plugin("beowulf.worktree"), name: "Test" } as const;
-		await control.send({ text: "Go.", author, requestId: "go", whenBusy: "steer" }, ctx);
-		await assert.rejects(remove(project, tree, seen), /working/);
-		await control.stop({}, ctx);
-	}, context);
+	await agent.go();
+	await assert.rejects(remove(project, tree, seen), /working/);
+	await agent.stop();
 	assert.ok(existsSync(join(tree, "a.txt")));
+});
+
+it("finds an agent at work in a folder whose name changed its letter case since", async (t) => {
+	await make("ren");
+	if (!existsSync(worktree("REN"))) return t.skip("the volume tells letter case apart");
+	const agent = await agentIn(worktree("ren"));
+	await agent.go();
+	renameSync(worktree("ren"), worktree("between"));
+	renameSync(worktree("between"), worktree("Ren"));
+	const { others, seen } = await look(project, worktree("Ren"));
+	assert.equal(others, 2);
+	await assert.rejects(remove(project, worktree("Ren"), seen), /working/);
+	await agent.stop();
+});
+
+it("finds an agent at work in a worktree made anew in other letter case", async (t) => {
+	await make("fix/login");
+	if (!existsSync(worktree("FIX-LOGIN"))) return t.skip("the volume tells letter case apart");
+	const agent = await agentIn(worktree("fix-login"));
+	await remove(project, worktree("fix-login"), (await look(project, worktree("fix-login"))).seen);
+	await make("Fix-Login");
+	const tree = worktree("Fix-Login");
+	await agent.go();
+	const { others, seen } = await look(project, tree);
+	assert.equal(others, 3, "those of the old worktree and the one of the new");
+	await assert.rejects(remove(project, tree, seen), /working/);
+	assert.ok(existsSync(join(tree, "a.txt")));
+	await agent.stop();
 });
 
 /** Neither looks at nor removes `tree`, for `why`. */

@@ -103,6 +103,16 @@ export class Checkout {
 		return this.top.startsWith(this.#folder) && !this.top.slice(this.#folder.length).includes("/");
 	}
 
+	/** Whether `path` is `folder` or below it on this machine, also where one is spelled otherwise or leads there by a link. */
+	async within(path: string, folder: string): Promise<boolean> {
+		const below = (one: string, other: string) => `${one}/`.startsWith(`${other}/`);
+		if (below(path, folder)) return true;
+		// The file system's own spelling; none of a folder that is gone.
+		const real = await this.#env.canonicalPath(path, this.#context);
+		const top = await this.#env.canonicalPath(folder, this.#context);
+		return real.ok && top.ok && below(real.value, top.value);
+	}
+
 	async branch(): Promise<string | null> {
 		const { ok, stdout } = await this.#run(this.top, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
 		return ok ? stdout.trim() : null;
