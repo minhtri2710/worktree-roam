@@ -271,6 +271,29 @@ async function refuses(session: SessionId, tree: string, why: RegExp) {
 	assert.ok(existsSync(join(tree, "a.txt")));
 }
 
+it("counts an agent whose folder can't be told as there, and one whose folder is gone as not", async () => {
+	await make("doubt");
+	const tree = worktree("doubt");
+	const [locked, gone] = [join(dir, "locked"), join(dir, "gone")];
+	mkdirSync(join(locked, "in"), { recursive: true });
+	mkdirSync(gone);
+	const agent = await agentIn(join(locked, "in"));
+	await agentIn(gone);
+	await agent.go();
+	assert.equal((await look(project, tree)).others, 1);
+	rmSync(gone, { recursive: true });
+	chmodSync(locked, 0o000);
+	try {
+		const { others, seen } = await look(project, tree);
+		assert.equal(others, 2);
+		await assert.rejects(remove(project, tree, seen), /working/);
+		assert.ok(existsSync(join(tree, "a.txt")));
+	} finally {
+		chmodSync(locked, 0o755);
+	}
+	await agent.stop();
+});
+
 it("names files whose edits git was told to hide", async () => {
 	const { session } = await make("hidden");
 	const tree = worktree("hidden");

@@ -29,7 +29,7 @@ in that folder any more.
 ## When it refuses
 
 - To remove, when a listed file, a commit or a session came or went after the sheet opened. Look again.
-- To remove while an agent works in the folder.
+- To remove while an agent works in the folder, or in one of which the machine can't tell where it is.
 - To remove a folder that is no worktree made here: the repository itself, or a worktree you made elsewhere.
 - To remove a worktree while git is in the middle of a rebase, merge, cherry-pick, revert, am or bisect there. A stopped
   rebase, for one, can hold edits (its autostash) that no list shows.
@@ -39,7 +39,8 @@ in that folder any more.
   folders, ignored ones too. Its commits would go with it.
 - To remove what git itself won't: a locked worktree. The plugin uses `--force` only when git's one objection is the
   files the sheet named.
-- To make a branch or a folder that exists. When making fails halfway, it takes back what it made.
+- To make a branch or a folder that exists. When making fails halfway, it takes back what it made,
+  unless a session may work there already.
 
 Only people with Use on the machine can do any of this. Agents can't.
 
