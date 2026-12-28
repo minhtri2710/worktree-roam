@@ -1,6 +1,9 @@
 {
 	"name": "worktree-roam",
 	"version": "0.1.0",
+	"keywords": [
+		"pi-roam-plugin"
+	],
 	"description": "A new session in a git worktree of its own, beside the project's folder, and a removal that names first what it would delete.",
 	"private": true,
 	"type": "module",
